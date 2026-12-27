@@ -26,7 +26,8 @@ lists the libraries each binary links.
 ### macOS
 
 Measured on macOS 26.6.2 (arm64, Apple Silicon) with Apple Swift 6.4.2 and Blood 0.0.25.
-All 89 comparison cases matched.
+All 89 comparison cases matched. These figures predate a later change that extends the
+byte order mark handling for parameter names to Linux; macOS behavior is unchanged.
 
 | | Swift | Blood |
 | --- | ---: | ---: |
@@ -53,18 +54,17 @@ Libraries reported by `otool -L`:
 
 ### Linux
 
-Measured on Linux x86-64 with Swift 6.0.3 and Blood 0.0.25, before the macOS byte order mark
-handling was added:
+Measured on Linux x86-64 with Swift 6.0.3 and Blood 0.0.25. All 89 comparison cases matched.
 
 | | Swift | Blood |
 | --- | ---: | ---: |
-| Binary (`swiftc -O`, default `blood build`) | 149,328 | 293,888 |
-| Same, stripped | 106,280 | 293,880 |
-| Size-optimized, stripped (`-Osize`, `--opt z`) | 98,112 | 193,368 |
-| Hello world, stripped | 20,432 | 106,560 |
-| Hello world, size-optimized and stripped | 16,344 | 55,624 |
-| Logic source (bytes) | 14,920 | 16,323 |
-| Logic source (lines) | 328 | 507 |
+| Binary (`swiftc -O`, default `blood build`) | 149,328 | 294,848 |
+| Same, stripped | 106,280 | 294,840 |
+| Size-optimized, stripped (`-Osize`, `--opt z`) | 98,112 | 193,960 |
+| Hello world, stripped | 12,056 | 106,464 |
+| Hello world, size-optimized and stripped | 12,056 | 55,560 |
+| Logic source (bytes) | 14,920 | 16,773 |
+| Logic source (lines) | 328 | 517 |
 
 The Swift binary loads the Swift runtime and Foundation as shared libraries, which macOS ships
 with the system. The Blood binary carries its runtime and the standard library code it uses.
@@ -77,9 +77,16 @@ Linking the Swift standard library statically on Linux produces a 55 MB binary.
   On both platforms, Foundation applies IDNA to hosts without percent escapes, decodes
   `xn--` labels, rejects hosts longer than 2,048 bytes, and handles zone IDs in bracketed
   IP literals its own way.
-- On macOS, percent-decoded hosts and parameter names lose one leading byte order mark
-  (U+FEFF), as they do with Foundation on macOS 26. Linux builds keep it, matching Swift 6.0
-  on Linux.
+- Foundation's treatment of a leading byte order mark (U+FEFF) in percent-decoded text
+  depends on its version. The port follows macOS 26 and Swift 6.0 on Linux:
+  - Parameter names lose one leading mark on every platform, as `removingPercentEncoding`
+    does on macOS 15 and 26 and on Linux. The Swift implementation added in Swift 6.4 for
+    Apple platforms keeps the mark when it is enabled, so macOS 27 may differ.
+  - Hosts lose one leading mark on macOS and keep it on Linux. `URLComponents.host` started
+    dropping it with Swift 6.2, which ships in macOS 26. macOS 15 keeps it, and
+    Swift 6.2 and later on Linux drop it, so the port differs from Foundation there.
+
+  `compare.sh` skips these cases on the versions where the port may differ.
 - Lowercasing uses Blood's one-to-one mapping, so a few characters such as `İ` lowercase
   differently than in Swift.
 - Names are compared by bytes. Swift's `String` treats canonically equivalent Unicode

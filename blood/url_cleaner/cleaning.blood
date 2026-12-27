@@ -345,12 +345,10 @@ priv fn http_host(link: str) -> Option<str> {
     }
 }
 
-/// Foundation on macOS 26 drops one leading byte order mark from percent-decoded
-/// text. Swift 6.0 on Linux keeps it.
+/// Drops one leading byte order mark, as `removingPercentEncoding` does on
+/// macOS 15 and 26 and on Linux, and as `URLComponents.host` does on macOS 26.
 priv fn without_bom(move text: str) -> str {
-    if std.os.target() is .MacOs {
-        if text.starts_with("\u{feff}") { return text[3..].clone() }
-    }
+    if text.starts_with("\u{feff}") { return text[3..].clone() }
     text
 }
 

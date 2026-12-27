@@ -103,10 +103,23 @@ ftp://example.com/?utm_source=1
 not a url
 URLS
 
-# Foundation on macOS 26 and later drops a leading byte order mark here.
-if [ "$(uname -s)" = Darwin ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]; then
+# Foundation's handling of a leading byte order mark varies by version.
+# The port follows macOS 26 for hosts and parameter names, and Swift 6.0 and
+# 6.1 on Linux. Swift 6.4's Foundation can keep the mark in parameter names.
+swift_version="$(swiftc --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\.[0-9]*\).*/\1/p' | head -1)"
+if [ "$(uname -s)" = Darwin ]; then
+    macos="$(sw_vers -productVersion | cut -d. -f1)"
+    if [ "$macos" -le 26 ]; then
+        check clean 'https://example.com/?%EF%BB%BFutm_source=1&id=1'
+    fi
+    if [ "$macos" -ge 26 ]; then
+        check clean 'https://%EF%BB%BFexample.com/?ref=1' "" "example.com|ref"
+    fi
+else
     check clean 'https://example.com/?%EF%BB%BFutm_source=1&id=1'
-    check clean 'https://%EF%BB%BFexample.com/?ref=1' "" "example.com|ref"
+    case "$swift_version" in
+        6.0|6.1) check clean 'https://%EF%BB%BFexample.com/?ref=1' "" "example.com|ref" ;;
+    esac
 fi
 
 check groups
