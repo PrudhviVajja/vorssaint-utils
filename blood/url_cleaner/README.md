@@ -26,8 +26,7 @@ lists the libraries each binary links.
 ### macOS
 
 Measured on macOS 26.6.2 (arm64, Apple Silicon) with Apple Swift 6.4.2 and Blood 0.0.25.
-All 89 comparison cases matched. These figures predate a later change that extends the
-byte order mark handling for parameter names to Linux; macOS behavior is unchanged.
+All 89 comparison cases matched.
 
 | | Swift | Blood |
 | --- | ---: | ---: |
@@ -36,8 +35,8 @@ byte order mark handling for parameter names to Linux; macOS behavior is unchang
 | Size-optimized, stripped (`-Osize`, `--opt z`) | 131,080 | 235,400 |
 | Hello world, stripped | 50,376 | 152,904 |
 | Hello world, size-optimized and stripped | 50,376 | 102,344 |
-| Logic source (bytes) | 14,920 | 16,783 |
-| Logic source (lines) | 328 | 519 |
+| Logic source (bytes) | 14,920 | 16,773 |
+| Logic source (lines) | 328 | 517 |
 
 The hello-world programs print `hello, world` with Swift's `print` and Blood's
 `std.sys.Stdio.write_out`. Blood's default build already omits most symbols, so `strip`
