@@ -336,10 +336,22 @@ priv fn http_host(link: str) -> Option<str> {
     let host = ""
     try {
         std.enc.push_percent_decode(mut host, link[host_start..host_end])?
+        if std.os.target() is .MacOs {
+            if find_byte(link, host_start, host_end, '%') < host_end { return .Some(without_bom(move host)) }
+        }
         .Some(move host)
     } catch {
         std.Malformed { .. } => .None,
     }
+}
+
+/// Foundation on macOS 26 drops one leading byte order mark from percent-decoded
+/// text. Swift 6.0 on Linux keeps it.
+priv fn without_bom(move text: str) -> str {
+    if std.os.target() is .MacOs {
+        if text.starts_with("\u{feff}") { return text[3..].clone() }
+    }
+    text
 }
 
 priv fn host_byte(b: u8) -> bool {
@@ -365,7 +377,7 @@ priv fn percent_decoded(raw: str) -> str {
     }
     try {
         std.enc.push_percent_decode(mut out, raw)?
-        move out
+        without_bom(move out)
     } catch {
         std.Malformed { .. } => {
             let fallback = ""

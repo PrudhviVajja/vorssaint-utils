@@ -26,6 +26,30 @@ swiftc -Osize "$out/URLCleaning.swift" "$here/main.swift" -o "$out/swift.small"
 (cd "$pkg" && blood build --opt z -o "$out/blood.small")
 strip "$out/swift.small" "$out/blood.small"
 
+# Hello-world baselines for the runtime each language carries.
+hello="$out/hello"
+mkdir -p "$hello/src"
+echo 'print("hello, world")' > "$hello/main.swift"
+cat > "$hello/src/package.blood" <<'PACKAGE'
+Package {
+    name: "hello"
+    version: "0.1.0"
+    entry: "hello.main"
+    toolchain: "0.0.25"
+}
+PACKAGE
+cat > "$hello/src/main.blood" <<'MAIN'
+namespace hello
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("hello, world\n")?
+}
+MAIN
+swiftc -O "$hello/main.swift" -o "$hello/swift"
+swiftc -Osize "$hello/main.swift" -o "$hello/swift.small"
+(cd "$hello/src" && blood build -o "$hello/blood" && blood build --opt z -o "$hello/blood.small")
+strip "$hello/swift" "$hello/swift.small" "$hello/blood" "$hello/blood.small"
+
 cases=0
 failures=0
 check() {
@@ -79,6 +103,12 @@ ftp://example.com/?utm_source=1
 not a url
 URLS
 
+# Foundation on macOS 26 and later drops a leading byte order mark here.
+if [ "$(uname -s)" = Darwin ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]; then
+    check clean 'https://example.com/?%EF%BB%BFutm_source=1&id=1'
+    check clean 'https://%EF%BB%BFexample.com/?ref=1' "" "example.com|ref"
+fi
+
 check groups
 check groups ref "weibo.com|sudaref,youtube.com|v" "|fbclid,youtube.com|si"
 check store " Ref, source,ref " "youtube.com|si, |ref,bad,x.com|"
@@ -98,7 +128,12 @@ printf '%-22s %12s %12s\n' "" "Swift" "Blood"
 printf '%-22s %12s %12s\n' "binary (bytes)" "$(size "$out/swift")" "$(size "$out/blood")"
 printf '%-22s %12s %12s\n' "stripped (bytes)" "$(size "$out/swift.stripped")" "$(size "$out/blood.stripped")"
 printf '%-22s %12s %12s\n' "size-optimized (bytes)" "$(size "$out/swift.small")" "$(size "$out/blood.small")"
+printf '%-22s %12s %12s\n' "hello world (bytes)" "$(size "$hello/swift")" "$(size "$hello/blood")"
+printf '%-22s %12s %12s\n' "hello small (bytes)" "$(size "$hello/swift.small")" "$(size "$hello/blood.small")"
 printf '%-22s %12s %12s\n' "logic source (bytes)" "$(size "$out/URLCleaning.swift")" "$(size "$pkg/cleaning.blood")"
 printf '%-22s %12s %12s\n' "logic source (lines)" "$(wc -l < "$out/URLCleaning.swift" | tr -d ' ')" "$(wc -l < "$pkg/cleaning.blood" | tr -d ' ')"
+if [ "$(uname -s)" = Darwin ]; then
+    otool -L "$out/swift.stripped" "$out/blood.stripped" "$hello/swift" "$hello/blood"
+fi
 printf '%d of %d cases matched\n' "$((cases - failures))" "$cases"
 [ "$failures" -eq 0 ]

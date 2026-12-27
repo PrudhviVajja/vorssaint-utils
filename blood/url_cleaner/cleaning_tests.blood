@@ -127,3 +127,19 @@ test "site keys and stored tokens" {
     assert parameter_name("a=b").is_none()
     assert storage_value_for_tokens(tokens("youtube.com|si, |ref")) == "|ref,youtube.com|si"
 }
+
+test "leading byte order mark in percent-decoded text" {
+    let none = rules("", "", "")
+    let site = rules("", "example.com|ref", "")
+    let name = "https://example.com/?%EF%BB%BFutm_source=1"
+    let host = "https://%EF%BB%BFexample.com/?ref=1"
+    if std.os.target() is .MacOs {
+        assert cleaned(name, none) == "https://example.com/"
+        assert cleaned(host, site) == "https://%EF%BB%BFexample.com/"
+        assert cleaned("https://example.com/?\u{feff}utm_source=1", none) == "https://example.com/?\u{feff}utm_source=1"
+        assert cleaned("https://example.com/?%EF%BB%BF%EF%BB%BFutm_source=1", none) == "https://example.com/?%EF%BB%BF%EF%BB%BFutm_source=1"
+    } else {
+        assert cleaned(name, none) == name
+        assert cleaned(host, site) == host
+    }
+}
