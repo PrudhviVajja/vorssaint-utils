@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vorssaint
+
+namespace url_cleaner
+
+priv fn cleaned(text: str, r: Rules) -> str {
+    if clean(text, r) is .Some(c) { c.url.clone() } else { "" }
+}
+
+priv fn removed(text: str, r: Rules) -> Vec<str> {
+    match clean(text, r) {
+        .Some(c) => c.removed.clone(),
+        .None => [],
+    }
+}
+
+test "removes tracking and keeps useful query" {
+    let none = rules("", "", "")
+    assert cleaned("https://example.com/path?utm_source=news&id=42&fbclid=abc", none) == "https://example.com/path?id=42"
+    assert cleaned(" https://example.com/?GCLID=one&utm_campaign=x#section ", none) == "https://example.com/#section"
+    assert cleaned("https://example.com/?id=42", none) == "https://example.com/?id=42"
+    assert clean("not a url", none).is_none()
+    assert clean("ftp://example.com/?utm_source=1", none).is_none()
+}
+
+test "custom and switched off rules" {
+    let custom = rules(" Ref, source\nref,  ", "", "")
+    assert storage_value_for_names(custom_parameters(" Ref, source\nref,  ")) == "ref, source"
+    assert cleaned("https://example.com/?REF=one&id=42&source=two", custom) == "https://example.com/?id=42"
+    assert cleaned("https://example.com/?reference=one", custom) == "https://example.com/?reference=one"
+    let kept_utm = rules("", "", "|utm_*")
+    assert cleaned("https://example.com/?utm_source=news&fbclid=abc&id=1", kept_utm) == "https://example.com/?utm_source=news&id=1"
+    let kept_share = rules("", "", "youtube.com|si")
+    assert cleaned("https://www.youtube.com/watch?v=1&si=x&feature=share", kept_share) == "https://www.youtube.com/watch?v=1&si=x"
+    let site = rules("", "weibo.com|sudaref", "")
+    assert cleaned("https://weibo.com/a?sudaref=x&id=1", site) == "https://weibo.com/a?id=1"
+    assert cleaned("https://example.com/?sudaref=x", site) == "https://example.com/?sudaref=x"
+}
+
+test "reports removed names once and in order" {
+    let none = rules("", "", "")
+    assert removed("https://example.com/?utm_source=a&fbclid=b&utm_source=c", none) == ["utm_source", "fbclid"]
+    assert outcome(Option<Cleaned>.None, "nope") == .NotAURL
+    let padded = " https://example.com/?id=1 "
+    assert outcome(clean(padded, none), padded) == .Unchanged
+}
+
+test "site rules" {
+    let none = rules("", "", "")
+    assert cleaned("https://www.bilibili.com/video/BV1/?p=3&t=90&vd_source=abc", none) == "https://www.bilibili.com/video/BV1/?p=3&t=90"
+    assert cleaned("https://youtu.be/TImSMeurR84?si=Xq1&t=42", none) == "https://youtu.be/TImSMeurR84?t=42"
+    assert cleaned("https://x.com/user/status/1?s=20&t=abc", none) == "https://x.com/user/status/1"
+    assert cleaned("https://example.com/?si=keep&t=keep&s=keep", none) == "https://example.com/?si=keep&t=keep&s=keep"
+    assert cleaned("https://open.spotify.com/track/abc?si=xyz", none) == "https://open.spotify.com/track/abc"
+    assert cleaned("https://www.reddit.com/r/swift/?%24deep_link=true&%243p=x&share_id=y&sort=new", none) == "https://www.reddit.com/r/swift/?sort=new"
+    assert cleaned("https://www.xiaohongshu.com/?shareRedId=a&exSource=b&id=1", none) == "https://www.xiaohongshu.com/?id=1"
+}
+
+test "cleaning only deletes" {
+    let none = rules("", "", "")
+    let wrapped = "https://example.com/?redirect=https%3A%2F%2Fexample.org%2F%3Futm_source%3Dkeepme&gclid=1"
+    assert cleaned(wrapped, none) == "https://example.com/?redirect=https%3A%2F%2Fexample.org%2F%3Futm_source%3Dkeepme"
+    assert removed(wrapped, none) == ["gclid"]
+    assert cleaned("https://example.com/?flag&utm_medium&utm_source=news&id=1", none) == "https://example.com/?flag&id=1"
+    assert cleaned("https://example.com/?%75tm_source=news&id=1", none) == "https://example.com/?id=1"
+    assert removed("https://example.com/?utm_%ff=1", none) == ["utm_%ff"]
+    let untouched: Vec<str> = [
+        "https://example.com/",
+        "https://example.com/?",
+        "https://example.com/path?a=1&a=2",
+        "https://example.com/?q=a+b&r=%5B%5D&s=%20x",
+        "https://user:pw@example.com:8443/p?id=1",
+        "https://[::1]:8443/p?id=1",
+        "https://éxample.com/cafe\u{301}?x=%2f&q=é#re\u{301}sume\u{301}",
+    ]
+    for link in untouched { assert cleaned(link, none) == link }
+    let cases: Vec<(str, str)> = [
+        ("https://example.com/p?x=%2f&q=é&utm_source=x", "https://example.com/p?x=%2f&q=é"),
+        ("https://éxample.com/cafe\u{301}?x=%2f&utm_source=x#re\u{301}", "https://éxample.com/cafe\u{301}?x=%2f#re\u{301}"),
+        ("https://example.com/p?utm_source=x&\u{301}id=1", "https://example.com/p?\u{301}id=1"),
+        ("https://example.com/p?fbclid=\u{301}x&id=1", "https://example.com/p?id=1"),
+        ("https://example.com/p?utm_source=x#\u{301}keep?utm_medium=y", "https://example.com/p#\u{301}keep?utm_medium=y"),
+        ("https://example.com/p?utm_source=x#", "https://example.com/p#"),
+        ("https://example.com/p?utm_source=x&", "https://example.com/p?"),
+        ("https://example.com/p?&utm_source=x&&id=%26", "https://example.com/p?&&id=%26"),
+        ("https://example.com/p#fragment?utm_source=x", "https://example.com/p#fragment?utm_source=x"),
+    ]
+    for (input, expected) in cases { assert cleaned(input, none) == expected }
+    let separators: Vec<str> = ["\n", "\r\n", "\t", " ", "\u{a0}"]
+    for sep in separators {
+        assert clean("https://a.example/x?utm_source=x${sep}https://b.example/y", none).is_none()
+    }
+}
+
+test "rule groups" {
+    let edited = rules("ref", "weibo.com|sudaref", "|fbclid")
+    let groups = rule_groups(edited)
+    assert groups[0].site == ALL_SITES
+    assert groups[0].entries[0].name == UTM_WILDCARD
+    assert groups[0].entries.any { e => e.name == "fbclid" && !e.is_enabled }
+    assert groups[0].entries.any { e => e.name == "ref" && !e.is_built_in }
+    assert groups.any { g => g.site == "weibo.com" }
+    assert groups.any { g => g.site == "youtube.com" }
+    let off = rules("", "weibo.com|sudaref", "weibo.com|sudaref")
+    for g in rule_groups(off) {
+        if g.site == "weibo.com" { assert g.entries.len() == 1 && g.enabled_count() == 0 }
+    }
+}
+
+test "site keys and stored tokens" {
+    let sites: Vec<(str, str)> = [
+        (" https://WWW.Weibo.com/path?x=1 ", "weibo.com"),
+        ("https://user@Shop.Example.com:8080/x", "shop.example.com"),
+        ("shop.example.com:8080", "shop.example.com"),
+        ("https://192.0.2.1:8080/x", "192.0.2.1"),
+        ("[::ffff:192.0.2.1]", "[::ffff:192.0.2.1]"),
+        ("https://user:pass@[2001:db8::192.0.2.1]:8080/x", "[2001:db8::192.0.2.1]"),
+    ]
+    for (input, host) in sites {
+        assert site_key(input) == .Some(host.clone())
+        let r = rules("", "$host|ref", "")
+        assert cleaned("https://$host/x?ref=1&id=2", r) == "https://$host/x?id=2"
+    }
+    let invalid: Vec<str> = ["not a host", ".example.com", "https://user@:8080/x", "example.com|ref"]
+    for input in invalid { assert site_key(input).is_none() }
+    assert parameter_name(" Ref ") == .Some("ref")
+    assert parameter_name("a=b").is_none()
+    assert storage_value_for_tokens(tokens("youtube.com|si, |ref")) == "|ref,youtube.com|si"
+}

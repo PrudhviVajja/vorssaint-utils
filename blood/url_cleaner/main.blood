@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vorssaint
+
+/// A command-line front end that reaches every part of the port, so the
+/// built binary can be compared with the same front end in Swift.
+namespace url_cleaner
+
+priv const USAGE: str = "usage: url_cleaner clean URL [GLOBAL [SITE [DISABLED]]] | groups [GLOBAL [SITE [DISABLED]]] | site TEXT | name TEXT | store GLOBAL SITE\n"
+
+priv fn arg(args: Vec<str>, i: u64) -> str {
+    args.get_cloned(i) ?? ""
+}
+
+priv fn run(args: Vec<str>) -> Option<str> {
+    let command = arg(args, 0)
+    let out = ""
+    if command == "clean" && args.len() >= 2 {
+        let r = rules(arg(args, 2), arg(args, 3), arg(args, 4))
+        let result = clean(args[1], r)
+        match outcome(result, args[1]) {
+            .NotAURL => out.push("not-a-url\n"),
+            .Unchanged => out.push("unchanged\n"),
+            .Rewritten => out.push("rewritten\n"),
+            .Removed(names) => out.push("removed ${std.text.join(names, ",")}\n"),
+        }
+        if result is .Some(c) { out.push("${c.url}\n") }
+    } else if command == "groups" {
+        let r = rules(arg(args, 1), arg(args, 2), arg(args, 3))
+        for g in rule_groups(r) {
+            out.push("[${g.site}] ${g.enabled_count()}/${g.entries.len()}\n")
+            for e in g.entries {
+                let kind = if e.is_built_in { "built-in" } else { "added" }
+                let state = if e.is_enabled { "on" } else { "off" }
+                out.push("  ${e.name} $kind $state\n")
+            }
+        }
+    } else if command == "site" && args.len() == 2 {
+        out.push("${site_key(args[1]) ?? "(invalid)"}\n")
+    } else if command == "name" && args.len() == 2 {
+        out.push("${parameter_name(args[1]) ?? "(invalid)"}\n")
+    } else if command == "store" && args.len() == 3 {
+        out.push("${storage_value_for_names(custom_parameters(args[1]))}\n")
+        out.push("${storage_value_for_tokens(tokens(args[2]))}\n")
+    } else {
+        return .None
+    }
+    .Some(move out)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let .Some(out) = run(std.os.args()) else {
+        std.sys.Stdio.write_err_bytes(USAGE) ?? ()
+        return 2
+    }
+    try {
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+    }
+}

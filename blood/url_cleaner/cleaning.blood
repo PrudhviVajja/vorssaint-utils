@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Vorssaint
+
+/// A Blood port of `Sources/Vorssaint/Core/URLCleaning.swift`, without the
+/// pasteboard check that depends on macOS's UniformTypeIdentifiers.
+namespace url_cleaner
+
+priv const TRACKED: [str; 31] = [
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "utm_id", "utm_name", "utm_reader", "utm_viz_id", "utm_pubreferrer",
+    "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid",
+    "mc_cid", "mc_eid", "igshid", "twclid", "ttclid", "li_fat_id",
+    "mkt_tok", "_hsenc", "_hsmi", "__twitter_impression",
+    "fb_action_ids", "fb_action_types", "fb_source", "mibextid",
+]
+
+priv const YOUTUBE: str = "si pp feature kw"
+priv const TWITTER: str = "s t cn src refsrc ref_src ref_url"
+
+/// Trackers that only one site uses. Keys match the host or any subdomain.
+priv const HOSTS: [(str, str); 10] = [
+    ("youtube.com", YOUTUBE),
+    ("youtu.be", YOUTUBE),
+    ("twitter.com", TWITTER),
+    ("x.com", TWITTER),
+    ("instagram.com", "igsh"),
+    ("spotify.com", "si"),
+    ("reddit.com", "correlation_id ref_campaign ref_source rdt share_id _branch_match_id $$deep_link $$3p $$original_url"),
+    ("tiktok.com", "u_code preview_pb _d _t _r timestamp user_id share_app_name share_iid"),
+    ("bilibili.com", "spm_id_from from_spmid from_source share_source share_from share_medium share_plat share_tag share_session_id msource refer_from seid unique_k vd_source plat_id buvid bbid up_id is_story_h5 timestamp ts visit_id session_id broadcast_type is_room_feed"),
+    ("xiaohongshu.com", "xhsshare author_share xsec_source share_from_user_hidden shareredid share_id exsource app_version app_platform apptime appuid"),
+]
+
+/// The key the global rules live under.
+pub const ALL_SITES: str = ""
+
+/// The single row standing for every `utm_` name.
+pub const UTM_WILDCARD: str = "utm_*"
+
+/// A cleaned link and the names taken out of it.
+@derive(Eq, Show)
+pub struct Cleaned {
+    url: str
+    removed: Vec<str>
+}
+
+/// What the user changed about the built-in tables, keyed by site.
+@derive(Eq)
+pub struct Rules {
+    added: Map<str, Set<str>>
+    disabled: Map<str, Set<str>>
+}
+
+/// One row of a site's rules.
+@derive(Eq, Show)
+pub struct Entry {
+    name: str
+    is_built_in: bool
+    is_enabled: bool
+}
+
+@derive(Eq, Show)
+pub struct RuleGroup {
+    site: str
+    entries: Vec<Entry>
+}
+
+pub fn RuleGroup.enabled_count(g: RuleGroup) -> u64 {
+    g.entries.count { e => e.is_enabled }
+}
+
+/// What a surface says after cleaning.
+@derive(Eq, Show)
+pub enum Outcome {
+    NotAURL
+    Unchanged
+    Rewritten
+    Removed(Vec<str>)
+}
+
+/// The global list as Settings shows it: the wildcard row, then the names
+/// the prefix does not already cover.
+pub fn global_built_in_names() -> Vec<str> {
+    let names: Vec<str> = []
+    for name in TRACKED {
+        if !name.starts_with("utm_") { names.push(name.clone()) }
+    }
+    names.sort()
+    let out: Vec<str> = [UTM_WILDCARD]
+    out.append_move(move names)
+    out
+}
+
+pub fn outcome(result: Option<Cleaned>, input: str) -> Outcome {
+    match result {
+        .None => .NotAURL,
+        .Some(r) => {
+            if !r.removed.is_empty() {
+                .Removed(r.removed.clone())
+            } else if r.url == trimmed(input) {
+                .Unchanged
+            } else {
+                .Rewritten
+            }
+        },
+    }
+}
+
+/// Reads the three stored strings into one value.
+pub fn rules(global_names: str, site_names: str, disabled_names: str) -> Rules {
+    let added = tokens(site_names)
+    let global = custom_parameters(global_names)
+    if global.is_empty() {
+        let _ = added.remove(ALL_SITES)
+    } else {
+        added.insert("", move global)
+    }
+    Rules { added: move added, disabled: tokens(disabled_names) }
+}
+
+pub fn clean(text: str, rules: Rules) -> Option<Cleaned> {
+    let link: view str = trimmed(text)
+    for c in link.chars() {
+        if std.text.is_whitespace(c) { return .None }
+    }
+    let .Some(host) = http_host(link) else { return .None }
+
+    let fragment_start = find_byte(link, 0, link.len(), '#')
+    let query_start = find_byte(link, 0, fragment_start, '?')
+    if query_start == fragment_start {
+        return .Some(Cleaned { url: link.to_owned(), removed: [] })
+    }
+
+    let matcher = matcher_for(host, rules)
+    let removed: Vec<str> = []
+    let kept = std.text.with_capacity(fragment_start - query_start)
+    let kept_count: u64 = 0
+    let at = query_start + 1
+    loop {
+        let end = find_byte(link, at, fragment_start, '&')
+        let pair: view str = link[at..end]
+        let name = decoded_name(pair)
+        if matcher.matches(name) {
+            if !removed.contains(name) { removed.push(move name) }
+        } else {
+            if kept_count > 0 { kept.push("&") }
+            kept.push(pair)
+            kept_count += 1
+        }
+        if end == fragment_start { break }
+        at = end + 1
+    }
+    if removed.is_empty() {
+        return .Some(Cleaned { url: link.to_owned(), removed: [] })
+    }
+
+    let url = std.text.with_capacity(link.len())
+    url.push(link[..query_start])
+    if kept_count > 0 {
+        url.push("?")
+        url.push(kept)
+    }
+    url.push(link[fragment_start..])
+    .Some(Cleaned { url: move url, removed: move removed })
+}
+
+pub fn rule_groups(rules: Rules) -> Vec<RuleGroup> {
+    let sites: Set<str> = []
+    for (site, _) in HOSTS { let _ = sites.insert(site.clone()) }
+    for site in rules.added.keys_view() { let _ = sites.insert(site.clone()) }
+    for site in rules.disabled.keys_view() { let _ = sites.insert(site.clone()) }
+    let _ = sites.remove(ALL_SITES)
+    let sorted = sites.items()
+    sorted.sort()
+
+    let groups: Vec<RuleGroup> = []
+    let global = group(ALL_SITES, global_built_in_names(), rules)
+    if !global.entries.is_empty() { groups.push(move global) }
+    for site in sorted {
+        let built_in = host_parameters(site)
+        built_in.sort()
+        let g = group(site, built_in, rules)
+        if !g.entries.is_empty() { groups.push(move g) }
+    }
+    groups
+}
+
+/// Comma-separated names, the format of the global custom list.
+pub fn custom_parameters(stored: str) -> Set<str> {
+    let names: Set<str> = []
+    for token in split_stored(stored) { let _ = names.insert(std.text.lower(token)) }
+    names
+}
+
+pub fn storage_value_for_names(names: Set<str>) -> str {
+    let sorted = names.items()
+    sorted.sort()
+    std.text.join(sorted, ", ")
+}
+
+/// `host|name` tokens, used by site additions and switched off built-ins.
+pub fn tokens(stored: str) -> Map<str, Set<str>> {
+    let map: Map<str, Set<str>> = Map.new()
+    for token in split_stored(stored) {
+        let bar = find_byte(token, 0, token.len(), '|')
+        if bar == token.len() || bar + 1 == token.len() { continue }
+        let site = std.text.lower(token[..bar])
+        let name = std.text.lower(token[bar + 1..])
+        let i = map.ensure(move site, Set.new())
+        map.with_value_mut(i) { mut names =>
+            let _ = names.insert(name.clone())
+        }
+    }
+    map
+}
+
+pub fn storage_value_for_tokens(map: Map<str, Set<str>>) -> str {
+    let sites = map.keys()
+    sites.sort()
+    let out: Vec<str> = []
+    for site in sites {
+        if map.get_view(site) is .Some(names) {
+            let sorted = names.items()
+            sorted.sort()
+            for name in sorted { out.push("$site|$name") }
+        }
+    }
+    std.text.join(out, ",")
+}
+
+/// Accepts a bare host, a `www.` host or a whole link and answers with the
+/// host key the rules are stored under.
+pub fn site_key(text: str) -> Option<str> {
+    let lowered = std.text.lower(trimmed(text))
+    let n = lowered.len()
+    let start: u64 = 0
+    let scheme = lowered.find("://") ?? n
+    if scheme < n { start = scheme + 3 }
+
+    let end = n
+    for i in start..n {
+        let b = lowered.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            end = i
+            break
+        }
+    }
+    let i = end
+    while i > start {
+        i -= 1
+        if lowered.byte(i) == '@' {
+            start = i + 1
+            break
+        }
+    }
+    let port_from = start
+    if start < end && lowered.byte(start) == '[' {
+        port_from = find_byte(lowered, start, end, ']')
+    }
+    end = find_byte(lowered, port_from, end, ':')
+    let value: view str = lowered[start..end]
+    if value.starts_with("www.") { start += 4 }
+    let key: view str = lowered[start..end]
+    if !key.contains(".") || key.starts_with(".") || key.ends_with(".") { return .None }
+    for c in key.chars() {
+        if std.text.is_whitespace(c) || c == '|' || c == ',' { return .None }
+    }
+    .Some(key.to_owned())
+}
+
+/// A name is a single query parameter.
+pub fn parameter_name(text: str) -> Option<str> {
+    let value = std.text.lower(trimmed(text))
+    if value.is_empty() { return .None }
+    for c in value.chars() {
+        if std.text.is_whitespace(c) || c == '|' || c == ',' || c == '&' || c == '=' { return .None }
+    }
+    .Some(move value)
+}
+
+/// The host of an http or https link, following Foundation's `URLComponents`
+/// for ordinary links. Internationalized hosts are not normalized.
+priv fn http_host(link: str) -> Option<str> {
+    let n = link.len()
+    let colon = find_byte(link, 0, n, ':')
+    let scheme: view str = link[..colon]
+    if !std.text.eq_ignore_ascii_case(scheme, "http") && !std.text.eq_ignore_ascii_case(scheme, "https") {
+        return .None
+    }
+    if colon + 2 >= n || link.byte(colon + 1) != '/' || link.byte(colon + 2) != '/' { return .None }
+    let auth_start = colon + 3
+    let auth_end = n
+    for i in auth_start..n {
+        let b = link.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            auth_end = i
+            break
+        }
+    }
+    let host_start = auth_start
+    for i in auth_start..auth_end {
+        if link.byte(i) == '@' { host_start = i + 1 }
+    }
+
+    let host_end = auth_end
+    if host_start < auth_end && link.byte(host_start) == '[' {
+        let close = find_byte(link, host_start + 1, auth_end, ']')
+        if close == auth_end { return .None }
+        for i in host_start + 1..close {
+            let b = link.byte(i)
+            if b != ':' && b != '%' && !host_byte(b) { return .None }
+        }
+        host_end = close + 1
+        if host_end < auth_end && link.byte(host_end) != ':' { return .None }
+        if !valid_port(link, host_end, auth_end) { return .None }
+        let raw: view str = link[host_start..host_end]
+        return .Some(percent_decoded(raw))
+    }
+
+    host_end = find_byte(link, host_start, auth_end, ':')
+    if !valid_port(link, host_end, auth_end) { return .None }
+    let i = host_start
+    while i < host_end {
+        let b = link.byte(i)
+        if b == '%' {
+            if i + 2 >= host_end || !std.text.is_ascii_hexdigit(link.byte(i + 1)) || !std.text.is_ascii_hexdigit(link.byte(i + 2)) {
+                return .None
+            }
+            i += 3
+            continue
+        }
+        if !host_byte(b) { return .None }
+        if b == 0xc2 && i + 1 < host_end && link.byte(i + 1) < 0xa0 { return .None }
+        i += 1
+    }
+    let host = ""
+    try {
+        std.enc.push_percent_decode(mut host, link[host_start..host_end])?
+        .Some(move host)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+priv fn host_byte(b: u8) -> bool {
+    if b >= 0x80 { return true }
+    if std.text.is_ascii_alnum(b) { return true }
+    b == '-' || b == '.' || b == '_' || b == '~' || b == '!' || b == '$' || b == '&'
+        || b == '\'' || b == '(' || b == ')' || b == '*' || b == '+' || b == ',' || b == ';' || b == '='
+}
+
+priv fn valid_port(link: str, colon: u64, end: u64) -> bool {
+    if colon >= end { return true }
+    for i in colon + 1..end {
+        if !std.text.is_ascii_digit(link.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn percent_decoded(raw: str) -> str {
+    let out = ""
+    if !raw.contains("%") {
+        out.push(raw)
+        return out
+    }
+    try {
+        std.enc.push_percent_decode(mut out, raw)?
+        move out
+    } catch {
+        std.Malformed { .. } => {
+            let fallback = ""
+            fallback.push(raw)
+            fallback
+        },
+    }
+}
+
+/// The decoded name half of one `name=value` pair.
+priv fn decoded_name(pair: str) -> str {
+    let eq = find_byte(pair, 0, pair.len(), '=')
+    percent_decoded(pair[..eq])
+}
+
+priv struct Matcher {
+    names: Set<str>
+    matches_utm_prefix: bool
+}
+
+priv fn Matcher.matches(m: Matcher, name: str) -> bool {
+    let normalized = std.text.lower(name)
+    m.names.contains(normalized) || (m.matches_utm_prefix && normalized.starts_with("utm_"))
+}
+
+priv fn has(map: Map<str, Set<str>>, site: str, name: str) -> bool {
+    if map.get_view(site) is .Some(names) { names.contains(name) } else { false }
+}
+
+priv fn add_enabled(mut names: Set<str>, rules: Rules, site: str) {
+    if rules.added.get_view(site) is .Some(added) {
+        for name in added.items_view() {
+            if !has(rules.disabled, site, name) { let _ = names.insert(name.clone()) }
+        }
+    }
+}
+
+priv fn matcher_for(host: str, rules: Rules) -> Matcher {
+    let names: Set<str> = []
+    for name in TRACKED {
+        if !name.starts_with("utm_") && !has(rules.disabled, ALL_SITES, name) {
+            let _ = names.insert(name.clone())
+        }
+    }
+    add_enabled(mut names, rules, ALL_SITES)
+
+    let normalized = std.text.lower(host)
+    for (site, list) in HOSTS {
+        if matches_site(normalized, site) {
+            for name in list.split_views(" ") {
+                if !has(rules.disabled, site, name) { let _ = names.insert(name.to_owned()) }
+            }
+        }
+    }
+    for site in rules.added.keys_view() {
+        if matches_site(normalized, site) { add_enabled(mut names, rules, site) }
+    }
+    Matcher { names: move names, matches_utm_prefix: !has(rules.disabled, ALL_SITES, UTM_WILDCARD) }
+}
+
+priv fn matches_site(host: str, site: str) -> bool {
+    if site.is_empty() { return false }
+    if host == site { return true }
+    host.len() > site.len() && host.ends_with(site) && host.byte(host.len() - site.len() - 1) == '.'
+}
+
+priv fn host_parameters(site: str) -> Vec<str> {
+    for (key, list) in HOSTS {
+        if key == site { return list.split(" ") }
+    }
+    []
+}
+
+priv fn group(site: str, built_in: Vec<str>, rules: Rules) -> RuleGroup {
+    let entries: Vec<Entry> = []
+    for name in built_in {
+        entries.push(Entry { name: name.clone(), is_built_in: true, is_enabled: !has(rules.disabled, site, name) })
+    }
+    if rules.added.get_view(site) is .Some(added) {
+        let extra: Vec<str> = []
+        for name in added.items_view() {
+            if !built_in.contains(name) { extra.push(name.clone()) }
+        }
+        extra.sort()
+        for name in move extra {
+            let on = !has(rules.disabled, site, name)
+            entries.push(Entry { name: move name, is_built_in: false, is_enabled: on })
+        }
+    }
+    RuleGroup { site: site.clone(), entries: move entries }
+}
+
+priv fn split_stored(stored: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for (i, c) in stored.char_indices() {
+        if c == ',' || is_newline(c) {
+            push_token(mut out, stored[start..i])
+            start = i + std.text.decode_char(stored, i).len
+        }
+    }
+    push_token(mut out, stored[start..])
+    out
+}
+
+priv fn push_token(mut out: Vec<str>, piece: str) {
+    let token: view str = trimmed(piece)
+    if !token.is_empty() { out.push(token.to_owned()) }
+}
+
+priv fn is_newline(c: std.text.Char) -> bool {
+    (c >= 10 && c <= 13) || c == 0x85 || c == 0x2028 || c == 0x2029
+}
+
+/// Foundation's `whitespacesAndNewlines`: Unicode whitespace and U+200B.
+priv fn trimmable(c: std.text.Char) -> bool {
+    std.text.is_whitespace(c) || c == 0x200b
+}
+
+priv fn trimmed(s: str) -> view str {
+    let n = s.len()
+    let start: u64 = 0
+    while start < n {
+        let d = std.text.decode_char(s, start)
+        if !trimmable(d.c) { break }
+        start += d.len
+    }
+    let end = n
+    while end > start {
+        let prev = std.text.char_start_before(s, end)
+        if !trimmable(std.text.decode_char(s, prev).c) { break }
+        end = prev
+    }
+    s[start..end]
+}
+
+priv fn find_byte(s: str, from: u64, to: u64, b: u8) -> u64 {
+    std.text.find_byte_in(s, from, to, b)
+}
